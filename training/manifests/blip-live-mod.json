@@ -1,0 +1,20 @@
+{
+  "viscop-data_s4cap": {
+    "anno_path": "prepared/viscop.jsonl",
+    "media_root": ".",
+    "sample_ratio": 1.0,
+    "video_sample_fps": 2
+  },
+  "ego_timeqa_modsel_v2": {
+    "anno_path": "prepared/ego-selector.jsonl",
+    "media_root": "train_frames",
+    "sample_ratio": 1.0,
+    "video_sample_fps": 4
+  },
+  "llava_exo_video_rgbdepth_modsel_v1": {
+    "anno_path": "prepared/exo-selector.jsonl",
+    "media_root": "train_videos",
+    "sample_ratio": 1.0,
+    "video_sample_fps": 4
+  }
+}

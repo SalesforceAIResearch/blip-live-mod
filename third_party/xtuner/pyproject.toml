@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blip-live-mod-xtuner"
+version = "0.2.0"
+description = "XTuner supervised training runtime used by BLIP-Live-MoD"
+requires-python = ">=3.10"
+readme = "README.md"
+dependencies = [
+    "torch>=2.6.0", "torchvision", "transformers==4.57.0", "datasets>=3,<4", "timm",
+    "mmengine==0.11.0rc0", "pydantic>=2", "cyclopts==4.22.2", "tensorboard",
+    "decord", "av", "imageio", "opencv-python-headless", "py-libnuma", "xxhash",
+    "loguru", "GitPython", "codetiming", "safetensors", "typing-extensions",
+    "addict", "PyYAML", "qwen-vl-utils==0.0.14",
+]
+
+[tool.setuptools.packages.find]
+include = ["xtuner", "xtuner.*"]

@@ -1,0 +1,46 @@
+{
+  "added_tokens.json": {
+    "prepared": "856e40585da53a1186514589da35d238dc24cbf4ca1c56ce16cd148df7f04b8b",
+    "upstream": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"
+  },
+  "config.json": {
+    "prepared": "a92f6b437356aa385d52ff58de718af125d6f3ee1bd4eaf67927d4fb0e556818",
+    "upstream": "d855aa0d9c6b6f223c9a293b9f1617a877a1ed0fb68a106ffcc084226ab3bf57"
+  },
+  "configuration_videochat3.py": {
+    "prepared": "04c1d8abf77a875f7f045f94660028602ab9212ffe621a32699b9d24952b93cc",
+    "upstream": "b2c6fe79f9fc9ac75466dc9be6cf2b95a530f6c1a06638bf87ae75289444d02e"
+  },
+  "model-0001-others-save_rank0.safetensors": {
+    "upstream": "4c173466ec6a2c5e1544859021fbeac825067ccd54e80b887372d83b1c281654"
+  },
+  "model-0002-others-save_rank0.safetensors": {
+    "upstream": "322af91f1ba81f290cee20d66bf0841be4826091e6e942688243b38bbc26e597"
+  },
+  "model-0003-others-save_rank0.safetensors": {
+    "upstream": "1c16eb013f0224c018db06148e28ee60bc1e2b47b1fffde0e311ed9debd63b90"
+  },
+  "model.safetensors.index.json": {
+    "upstream": "4d1a7577864c34d198fcc1812ede1d74798dd673588d085b1811f4516dc91593"
+  },
+  "modeling_videochat3.py": {
+    "prepared": "acc51fd29efb2dc71941448573364bb0c3c5b6928b686651c731b77ad3e6c1ca",
+    "upstream": "853a76844c94612f350f222247983e734d70ebe37fc6778a4b3ea0e22bdc36f8"
+  },
+  "processing_videochat3.py": {
+    "prepared": "02d421bb33db56c4308aaa0016032b6a66e6be804c1d92554d32a940e20e5686",
+    "upstream": "2cf662dca1391ad133ef80dad5cbb6505a0e30e3564881f6174dc6633e2c3696"
+  },
+  "special_tokens_map.json": {
+    "prepared": "b710c5d5270372c0d7e9a807539009341a2f7b6bb73c427757f349c9006652f9",
+    "upstream": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"
+  },
+  "tokenizer.json": {
+    "prepared": "0376d736fc93c1f2714b07327db4bb8f86671106e8b7a21710144311fd32d0ce",
+    "upstream": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+  },
+  "tokenizer_config.json": {
+    "prepared": "e58a23686306671157af94063f7dec711937ae82970b18f725348d62a05f5c9f",
+    "upstream": "355f2b4e5bad7b01f11ef6cb68ebc176f61b95c3276092ea225b1bea0e01e95c"
+  }
+}

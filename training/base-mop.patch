@@ -1,0 +1,596 @@
+--- a/added_tokens.json
++++ b/added_tokens.json
+@@ -2,6 +2,7 @@
+   "</think>": 151668,
+   "</tool_call>": 151658,
+   "</tool_response>": 151666,
++  "<probe>": 151669,
+   "<think>": 151667,
+   "<tool_call>": 151657,
+   "<tool_response>": 151665,
+--- a/config.json
++++ b/config.json
+@@ -60,5 +60,16 @@
+     "attn_impl": "flash_attention_2"
+   },
+   "vision_end_token_id": 151653,
+-  "vision_start_token_id": 151652
+-}
++  "vision_start_token_id": 151652,
++  "mop_enabled": true,
++  "mop_modalities": [
++    "rgb",
++    "depth",
++    "gaze"
++  ],
++  "num_general_probes": 8,
++  "num_specific_probes": 8,
++  "probe_connector_hidden": 4608,
++  "probe_disentangle_weight": 100.0,
++  "probe_token_id": 151669
++}
+\ No newline at end of file
+--- a/configuration_videochat3.py
++++ b/configuration_videochat3.py
+@@ -134,6 +134,13 @@
+         video_token_id: int = 151656,
+         vision_start_token_id: int = 151652,
+         vision_end_token_id: int = 151653,
++        mop_enabled: bool = False,
++        mop_modalities: tuple = ("rgb", "depth", "gaze"),
++        num_general_probes: int = 8,
++        num_specific_probes: int = 8,
++        probe_connector_hidden: int = 4608,
++        probe_disentangle_weight: float = 100.0,
++        probe_token_id: Optional[int] = None,
+         **kwargs,
+     ):
+         super().__init__(**kwargs)
+@@ -142,6 +149,14 @@
+         self.video_token_id = video_token_id
+         self.vision_start_token_id = vision_start_token_id
+         self.vision_end_token_id = vision_end_token_id
++        # Mixture of Probes (MoP)
++        self.mop_enabled = mop_enabled
++        self.mop_modalities = list(mop_modalities)
++        self.num_general_probes = num_general_probes
++        self.num_specific_probes = num_specific_probes
++        self.probe_connector_hidden = probe_connector_hidden
++        self.probe_disentangle_weight = probe_disentangle_weight
++        self.probe_token_id = probe_token_id
+ 
+         if isinstance(vision_config, dict):
+             self.vision_config = VideoChat3VisionConfig(**vision_config)
+--- a/modeling_videochat3.py
++++ b/modeling_videochat3.py
+@@ -523,7 +523,8 @@
+         self.final_layernorm = nn.LayerNorm(hidden_dim)
+ 
+ 
+-    def forward(self, hidden_states: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:
++    def forward(self, hidden_states: torch.Tensor, grid_thws: torch.Tensor,
++                mop_prober=None, mop_routing=None, mop_state=None) -> torch.Tensor:
+         rope_freqs_cis = self.rope_2d.get_freqs_cis(grid_thws=grid_thws)
+ 
+         lengths = torch.cat(
+@@ -534,8 +535,10 @@
+         )
+         cu_seqlens = lengths.cumsum(dim=0, dtype=torch.int32)
+ 
+-        for _, block in enumerate(self.blocks):
++        for layer_idx, block in enumerate(self.blocks):
+             hidden_states = block(hidden_states, cu_seqlens, rope_freqs_cis=rope_freqs_cis)
++            if mop_prober is not None and mop_routing is not None:
++                mop_prober.step(layer_idx, hidden_states, mop_routing, mop_state)
+ 
+         hidden_states = self.final_layernorm(hidden_states)
+ 
+@@ -628,21 +631,35 @@
+         return torch.tensor(tmp_thw_list, device=grid_thws.device, dtype=grid_thws.dtype)
+         
+     @auto_docstring
+-    def forward(self, pixel_values: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:
++    def forward(self, pixel_values: torch.Tensor, grid_thws: torch.Tensor, mop_routing=None):
+         """
+         Args:
+             pixel_values (torch.Tensor): The input pixel values.
+             grid_thws (torch.Tensor): (num_thws, 3)The grid temporal, height and width.
++            mop_routing: if given (and a prober is attached), run MoP probe cross-attention inline
++                and also return probe features.
+ 
+         Returns:
+-            torch.Tensor: The output tokens.
++            torch.Tensor  OR  (torch.Tensor, probe_features)
+         """
+ 
+         grid_thws = self.split_grid_thws_clip_by_clip(grid_thws)
+         hidden_states = self.patch_embed(pixel_values, grid_thws)
+-        hidden_states = self.encoder(hidden_states, grid_thws)
+-        hidden_states = patch_merger(hidden_states, grid_thws, merge_kernel_size=self.config.merge_kernel_size)
+-        return hidden_states
++
++        run_mop = mop_routing is not None and getattr(self, "mop_prober", None) is not None
++        mop_state = None
++        if run_mop:
++            mop_state = self.mop_prober.init_state(mop_routing, hidden_states.dtype, hidden_states.device)
++            hidden_states = self.encoder(hidden_states, grid_thws,
++                                         mop_prober=self.mop_prober, mop_routing=mop_routing, mop_state=mop_state)
++        else:
++            hidden_states = self.encoder(hidden_states, grid_thws)
++
++        image_features = patch_merger(hidden_states, grid_thws, merge_kernel_size=self.config.merge_kernel_size)
++        if run_mop:
++            probe_features = self.mop_prober.finalize(mop_routing, mop_state)
++            return image_features, probe_features
++        return image_features
+ 
+ 
+ @auto_docstring
+@@ -693,6 +710,131 @@
+         return hidden_states
+ 
+ 
++# =============================================================================
++# Mixture of Probes (MoP) — HF-side vendored copy (mirrors the training-side
++# xtuner/v1/model/compose/videochat3_mop/modeling_mop.py). At inference the probes
++# read the frozen ViT's per-layer hidden states via cross-attention and are fed to the
++# LLM as extra `<probe>` tokens. L_dis / param_touch are training-only (skipped here).
++# =============================================================================
++class MoPRouting:
++    def __init__(self, token_spans, num_examples, num_modalities):
++        self.token_spans = token_spans  # list of (modality_idx, example_idx, start, length)
++        self.num_examples = num_examples
++        self.num_modalities = num_modalities
++
++    def present_modalities(self, example_idx):
++        seen = []
++        for m, e, _s, _l in self.token_spans:
++            if e == example_idx and m not in seen:
++                seen.append(m)
++        return sorted(seen)
++
++    def spans_for(self, example_idx, modality_idx=None):
++        out = []
++        for m, e, s, l in self.token_spans:
++            if e != example_idx:
++                continue
++            if modality_idx is not None and m != modality_idx:
++                continue
++            out.append((s, l))
++        return out
++
++
++class MoPState:
++    def __init__(self):
++        self.general = {}
++        self.specific = {}
++        self.general_hist = []
++        self.specific_hist = []
++
++
++class VideoChat3MoPCrossAttention(nn.Module):
++    def __init__(self, hidden_dim, num_heads, attn_bias=True):
++        super().__init__()
++        self.num_heads = num_heads
++        self.head_dim = hidden_dim // num_heads
++        self.wq = nn.Linear(hidden_dim, hidden_dim, bias=attn_bias)
++        self.wk = nn.Linear(hidden_dim, hidden_dim, bias=attn_bias)
++        self.wv = nn.Linear(hidden_dim, hidden_dim, bias=attn_bias)
++        self.wo = nn.Linear(hidden_dim, hidden_dim, bias=attn_bias)
++
++    def forward(self, probes, kv):
++        K = probes.shape[0]
++        T = kv.shape[0]
++        q = self.wq(probes).view(K, self.num_heads, self.head_dim).transpose(0, 1)
++        k = self.wk(kv).view(T, self.num_heads, self.head_dim).transpose(0, 1)
++        v = self.wv(kv).view(T, self.num_heads, self.head_dim).transpose(0, 1)
++        out = torch.nn.functional.scaled_dot_product_attention(
++            q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0)).squeeze(0)
++        out = out.transpose(0, 1).reshape(K, self.num_heads * self.head_dim)
++        return self.wo(out)
++
++
++class VideoChat3MoPProbeFamily(nn.Module):
++    def __init__(self, hidden_dim, num_heads, num_probes, num_layers, attn_bias=True):
++        super().__init__()
++        self.num_probes = num_probes
++        self.probes = nn.Parameter(torch.zeros(1, num_probes, hidden_dim))
++        self.interactions = nn.ModuleList(
++            [VideoChat3MoPCrossAttention(hidden_dim, num_heads, attn_bias) for _ in range(num_layers)])
++
++
++class VideoChat3MoPProber(nn.Module):
++    def __init__(self, hidden_dim, num_heads, text_hidden_size, connector_hidden, modalities,
++                 num_general_probes=8, num_specific_probes=8, num_layers=27, attn_bias=True):
++        super().__init__()
++        self.modalities = list(modalities)
++        self.num_modalities = len(self.modalities)
++        self.num_general_probes = num_general_probes
++        self.num_specific_probes = num_specific_probes
++        self.num_layers = num_layers
++        self.general = VideoChat3MoPProbeFamily(hidden_dim, num_heads, num_general_probes, num_layers, attn_bias)
++        self.specific = nn.ModuleList(
++            [VideoChat3MoPProbeFamily(hidden_dim, num_heads, num_specific_probes, num_layers, attn_bias)
++             for _ in self.modalities])
++        self.connector = nn.Sequential(
++            nn.LayerNorm(hidden_dim, eps=1e-5),
++            nn.Linear(hidden_dim, connector_hidden, bias=True),
++            nn.GELU(),
++            nn.Linear(connector_hidden, text_hidden_size, bias=True),
++        )
++
++    def init_state(self, routing, dtype, device):
++        st = MoPState()
++        gp = self.general.probes.to(dtype)
++        for e in range(routing.num_examples):
++            st.general[e] = gp[0]
++            for m in routing.present_modalities(e):
++                st.specific[(m, e)] = self.specific[m].probes.to(dtype)[0]
++        return st
++
++    def step(self, layer_idx, hidden_states, routing, state):
++        new_general = {}
++        for e in range(routing.num_examples):
++            spans = routing.spans_for(e)
++            if not spans:
++                continue
++            kv = torch.cat([hidden_states[s:s + l] for s, l in spans], dim=0)
++            new_general[e] = self.general.interactions[layer_idx](state.general[e], kv)
++        new_specific = {}
++        for (m, e), probes in state.specific.items():
++            spans = routing.spans_for(e, m)
++            kv = torch.cat([hidden_states[s:s + l] for s, l in spans], dim=0)
++            new_specific[(m, e)] = self.specific[m].interactions[layer_idx](probes, kv)
++        state.general = new_general
++        state.specific = new_specific
++
++    def finalize(self, routing, state):
++        present_examples = sorted(state.general.keys())
++        out_chunks = []
++        for e in present_examples:
++            out_chunks.append(state.general[e])
++            for m in routing.present_modalities(e):
++                out_chunks.append(state.specific[(m, e)])
++        probes_cat = torch.cat(out_chunks, dim=0)
++        return self.connector(probes_cat)
++
++
+ @dataclass
+ @auto_docstring(
+     custom_intro="""
+@@ -732,8 +874,53 @@
+ 
+         self.multi_modal_projector = VideoChat3MultiModalProjector(config)
+         self.language_model = AutoModel.from_config(config.text_config, trust_remote_code=True)
++
++        # Mixture of Probes (attach under the vision tower so keys are model.vision_tower.mop_prober.*)
++        self.mop_enabled = bool(getattr(config, "mop_enabled", False))
++        self.probe_token_id = getattr(config, "probe_token_id", None)
++        self.mop_modalities = list(getattr(config, "mop_modalities", ["rgb", "depth", "gaze"]))
++        if self.mop_enabled:
++            self.vision_tower.mop_prober = VideoChat3MoPProber(
++                hidden_dim=config.vision_config.hidden_size,
++                num_heads=config.vision_config.num_attention_heads,
++                text_hidden_size=getattr(config.text_config, "hidden_size", 2048),
++                connector_hidden=getattr(config, "probe_connector_hidden", 4608),
++                modalities=self.mop_modalities,
++                num_general_probes=getattr(config, "num_general_probes", 8),
++                num_specific_probes=getattr(config, "num_specific_probes", 8),
++                num_layers=config.vision_config.num_hidden_layers,
++            )
+         self.post_init()
+ 
++    def _build_mop_routing(self, video_grid_thw):
++        # eval: each video is a separate example, all RGB (modality 0); routing over pre-merge spans.
++        spans = []
++        offset = 0
++        for i, (t, h, w) in enumerate(video_grid_thw.tolist()):
++            length = t * h * w
++            spans.append((0, i, offset, length))
++            offset += length
++        return MoPRouting(token_spans=spans, num_examples=video_grid_thw.shape[0],
++                          num_modalities=len(self.mop_modalities))
++
++    def _build_mop_routing_images(self, image_grid_thw):
++        # Streaming multi-modality eval: images arrive in groups of N=`mop_eval_modalities_per_turn`
++        # (one frame per selected modality, in the order the session sends them). Each group is ONE
++        # MoP example; within a group, image j gets canonical modality index `mop_eval_modality_indices[j]`
++        # (rgb=0, depth=1, gaze=2). Defaults (N=1, [0]) reproduce single-modality RGB, so this path also
++        # covers the RGB-only eval (now with probes actually active).
++        N = max(1, int(getattr(self, "mop_eval_modalities_per_turn", 1)))
++        idxs = getattr(self, "mop_eval_modality_indices", None) or list(range(N))
++        spans = []
++        offset = 0
++        for i, (t, h, w) in enumerate(image_grid_thw.tolist()):
++            length = t * h * w
++            spans.append((int(idxs[i % N]), i // N, offset, length))
++            offset += length
++        num_examples = (image_grid_thw.shape[0] + N - 1) // N
++        return MoPRouting(token_spans=spans, num_examples=num_examples,
++                          num_modalities=len(self.mop_modalities))
++
+     def get_input_embeddings(self):
+         return self.language_model.get_input_embeddings()
+ 
+@@ -857,19 +1044,63 @@
+         video_mask = None
+ 
+         if pixel_values is not None:
+-            image_embeds = self.get_image_features(pixel_values, image_grid_thw).to(inputs_embeds.device, inputs_embeds.dtype)
++            # MoP on the IMAGE path (streaming eval feeds frames as images). When the prober is
++            # enabled and <probe> placeholders are present, run the vision tower WITH mop_routing so
++            # the probes are actually computed and injected (mirrors the video branch below).
++            _mop_img = (
++                self.mop_enabled
++                and getattr(self.vision_tower, "mop_prober", None) is not None
++                and self.probe_token_id is not None
++                and input_ids is not None
++                and bool((input_ids == self.probe_token_id).any())
++            )
++            probe_embeds_img = None
++            if _mop_img:
++                routing = self._build_mop_routing_images(image_grid_thw)
++                pv = pixel_values.to(dtype=self.dtype)
++                vis_feats, probe_feats = self.vision_tower(
++                    pixel_values=pv, grid_thws=image_grid_thw, mop_routing=routing
++                )
++                image_embeds = self.multi_modal_projector(vis_feats).to(inputs_embeds.device, inputs_embeds.dtype)
++                probe_embeds_img = probe_feats.to(inputs_embeds.device, inputs_embeds.dtype)
++            else:
++                image_embeds = self.get_image_features(pixel_values, image_grid_thw).to(inputs_embeds.device, inputs_embeds.dtype)
+             image_mask, _ = self.get_placeholder_mask(
+                 input_ids, inputs_embeds=inputs_embeds, image_features=image_embeds
+             )
+             inputs_embeds = inputs_embeds.masked_scatter(image_mask, image_embeds)
++            if probe_embeds_img is not None:
++                probe_mask = (input_ids == self.probe_token_id)
++                n_probe = int(probe_mask.sum())
++                if n_probe != probe_embeds_img.shape[0]:
++                    raise ValueError(f"probe tokens {n_probe} != probe features {probe_embeds_img.shape[0]} (image path)")
++                probe_mask = probe_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
++                inputs_embeds = inputs_embeds.masked_scatter(probe_mask, probe_embeds_img)
+ 
+         if pixel_values_videos is not None:
+-            video_embeds = self.get_video_features(pixel_values_videos, video_grid_thw).to(inputs_embeds.device, inputs_embeds.dtype)
++            if self.mop_enabled and getattr(self.vision_tower, "mop_prober", None) is not None:
++                routing = self._build_mop_routing(video_grid_thw)
++                pv = pixel_values_videos.to(dtype=self.dtype)
++                vis_feats, probe_feats = self.vision_tower(pixel_values=pv, grid_thws=video_grid_thw, mop_routing=routing)
++                video_embeds = self.multi_modal_projector(vis_feats).to(inputs_embeds.device, inputs_embeds.dtype)
++                probe_embeds = probe_feats.to(inputs_embeds.device, inputs_embeds.dtype)
++            else:
++                video_embeds = self.get_video_features(pixel_values_videos, video_grid_thw).to(inputs_embeds.device, inputs_embeds.dtype)
++                probe_embeds = None
+             _, video_mask = self.get_placeholder_mask(
+                 input_ids, inputs_embeds=inputs_embeds, video_features=video_embeds
+             )
+             inputs_embeds = inputs_embeds.masked_scatter(video_mask, video_embeds)
+ 
++            # MoP: inject probe features into <probe> placeholder positions.
++            if probe_embeds is not None and self.probe_token_id is not None:
++                probe_mask = (input_ids == self.probe_token_id)
++                n_probe = int(probe_mask.sum())
++                if n_probe != probe_embeds.shape[0]:
++                    raise ValueError(f"probe tokens {n_probe} != probe features {probe_embeds.shape[0]}")
++                probe_mask = probe_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
++                inputs_embeds = inputs_embeds.masked_scatter(probe_mask, probe_embeds)
++
+         outputs = self.language_model(
+             attention_mask=attention_mask,
+             position_ids=position_ids,
+--- a/processing_videochat3.py
++++ b/processing_videochat3.py
+@@ -105,6 +105,14 @@
+             if getattr(tokenizer, "vision_end_token_id", None)
+             else tokenizer.convert_tokens_to_ids(self.vision_end_token)
+         )
++        # Mixture of Probes: append `<probe>` tokens after each video block (rgb-only eval =>
++        # Kg + Ks per video). MoP is enabled iff the tokenizer knows the `<probe>` token.
++        self.probe_token = "<probe>"
++        self.num_general_probes = kwargs.pop("num_general_probes", 8)
++        self.num_specific_probes = kwargs.pop("num_specific_probes", 8)
++        _probe_id = tokenizer.convert_tokens_to_ids(self.probe_token)
++        self.mop_enabled = _probe_id is not None and _probe_id != tokenizer.unk_token_id
++        self.num_probe_tokens_per_video = self.num_general_probes + self.num_specific_probes
+ 
+     def __call__(
+         self,
+@@ -181,11 +189,23 @@
+         text = text.copy()  # below lines change text in-place
+         if image_grid_thw is not None:
+             merge_length = self.image_processor.merge_size**2
++            # MoP: the streaming eval feeds frames as IMAGES (not videos), so probe tokens must be
++            # inserted here too (the video branch below is not hit at eval). A streaming "turn" is a
++            # group of `_mop_N` modality frames (rgb/depth/gaze) that form ONE MoP example, so we
++            # append Kg + Ks*N probe tokens after the LAST image of each group of N. Default N=1
++            # reproduces single-modality (Kg+Ks per image). Controlled by `mop_eval_modalities_per_turn`.
++            _mop_N = max(1, int(getattr(self, "mop_eval_modalities_per_turn", 1)))
++            _mop_on = getattr(self, "mop_enabled", False)
+             index = 0
+             for i in range(len(text)):
+                 while self.image_token in text[i]:
+                     num_image_tokens = image_grid_thw[index].prod() // merge_length
+-                    text[i] = text[i].replace(self.image_token, "<|placeholder|>" * num_image_tokens, 1)
++                    repl = "<|placeholder|>" * num_image_tokens
++                    if _mop_on and (index + 1) % _mop_N == 0:
++                        repl = repl + self.probe_token * (
++                            self.num_general_probes + self.num_specific_probes * _mop_N
++                        )
++                    text[i] = text[i].replace(self.image_token, repl, 1)
+                     index += 1
+                 text[i] = text[i].replace("<|placeholder|>", self.image_token)
+ 
+@@ -211,6 +231,9 @@
+                         video_placeholder += (
+                             self.vision_start_token + "<|placeholder|>" * frame_seqlen + self.vision_end_token
+                         )
++                    # MoP: append probe placeholder tokens after this video's block.
++                    if getattr(self, "mop_enabled", False):
++                        video_placeholder += self.probe_token * self.num_probe_tokens_per_video
+                     if f"{self.vision_start_token}{self.video_token}{self.vision_end_token}" in text[i]:
+                         text[i] = text[i].replace(
+                             f"{self.vision_start_token}{self.video_token}{self.vision_end_token}", video_placeholder, 1
+--- a/special_tokens_map.json
++++ b/special_tokens_map.json
+@@ -1,18 +1,103 @@
+ {
+   "additional_special_tokens": [
+-    "<|im_start|>",
+-    "<|im_end|>",
+-    "<|object_ref_start|>",
+-    "<|object_ref_end|>",
+-    "<|box_start|>",
+-    "<|box_end|>",
+-    "<|quad_start|>",
+-    "<|quad_end|>",
+-    "<|vision_start|>",
+-    "<|vision_end|>",
+-    "<|vision_pad|>",
+-    "<|image_pad|>",
+-    "<|video_pad|>"
++    {
++      "content": "<|im_start|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|im_end|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|object_ref_start|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|object_ref_end|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|box_start|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|box_end|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|quad_start|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|quad_end|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|vision_start|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|vision_end|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|vision_pad|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|image_pad|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<|video_pad|>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    },
++    {
++      "content": "<probe>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false
++    }
+   ],
+   "eos_token": {
+     "content": "<|im_end|>",
+--- a/tokenizer.json
++++ b/tokenizer.json
+@@ -236,6 +236,15 @@
+       "rstrip": false,
+       "normalized": false,
+       "special": false
++    },
++    {
++      "id": 151669,
++      "content": "<probe>",
++      "single_word": false,
++      "lstrip": false,
++      "rstrip": false,
++      "normalized": false,
++      "special": true
+     }
+   ],
+   "normalizer": {
+--- a/tokenizer_config.json
++++ b/tokenizer_config.json
+@@ -209,6 +209,14 @@
+       "rstrip": false,
+       "single_word": false,
+       "special": false
++    },
++    "151669": {
++      "content": "<probe>",
++      "lstrip": false,
++      "normalized": false,
++      "rstrip": false,
++      "single_word": false,
++      "special": true
+     }
+   },
+   "additional_special_tokens": [
+@@ -224,7 +232,8 @@
+     "<|vision_end|>",
+     "<|vision_pad|>",
+     "<|image_pad|>",
+-    "<|video_pad|>"
++    "<|video_pad|>",
++    "<probe>"
+   ],
+   "bos_token": null,
+   "clean_up_tokenization_spaces": false,

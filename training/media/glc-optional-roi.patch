@@ -1,0 +1,16 @@
+diff --git a/slowfast/models/head_helper.py b/slowfast/models/head_helper.py
+index faa40c9..6c5d661 100644
+--- a/slowfast/models/head_helper.py
++++ b/slowfast/models/head_helper.py
+@@ -5,7 +5,10 @@
+ 
+ import torch
+ import torch.nn as nn
+-from detectron2.layers import ROIAlign
++try:
++    from detectron2.layers import ROIAlign
++except Exception:
++    ROIAlign = None
+ 
+ 
+ class ResNetRoIHead(nn.Module):

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blip-live-mod"
+version = "0.1.0"
+description = "Proactive streaming video understanding with modality selection"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["transformers==4.57.0", "accelerate>=1", "Pillow", "opencv-python-headless>=4.8", "torch>=2.6", "torchvision", "numpy"]
+
+[project.optional-dependencies]
+eval = ["decord", "pandas", "tqdm", "openai"]
+test = ["pytest"]
+
+[project.scripts]
+blip-live-mod = "blip_live_mod.stream:main"
+
+[tool.setuptools]
+packages = ["blip_live_mod", "modality_selection"]

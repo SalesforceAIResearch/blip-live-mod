@@ -1,0 +1,39 @@
+import torch
+from typing_extensions import TypedDict
+
+
+class CacheItem(TypedDict):
+    num_tokens: int
+
+
+class DataItem(CacheItem):
+    input_ids: list[int]
+    labels: list[int]
+
+
+class BaseMLLMDataItem(DataItem):
+    num_img_tokens: list[int]
+    num_imgs: list[int]
+
+
+class InternS1DataItem(BaseMLLMDataItem, total=False):
+    pixel_values: torch.Tensor
+
+
+class QwenVL3DataItem(BaseMLLMDataItem, total=False):
+    pixel_values: torch.Tensor
+    image_grid_thw: torch.Tensor
+    position_ids: torch.Tensor
+
+
+class OmniDataItem(BaseMLLMDataItem, total=False):
+    pixel_values: torch.Tensor
+    image_grid_thw: torch.Tensor
+    position_ids: torch.Tensor
+    
+class VideoChat3DataItem(BaseMLLMDataItem, total=False):
+    pixel_values: torch.Tensor
+    image_grid_thw: torch.Tensor
+    # MoP: canonical modality id (rgb=0, depth=1, gaze=2) + example id (group of same-moment videos) per video
+    mop_modality_ids: list[int]
+    mop_example_ids: list[int]
