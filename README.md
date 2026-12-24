@@ -3,11 +3,11 @@
 <p align="center"><strong>Learning to See Modalities on Demand for Proactive Streaming Video Understanding</strong></p>
 
 <p align="center">
-  <a href="https://bliplive.salesforceresearch.ai/blip-live-mod/">Project page</a> ·
-  <a href="https://arxiv.org/abs/2612.23680">Paper</a> ·
-  <a href="https://huggingface.co/Salesforce/blip-live-mod">Model</a> ·
-  <a href="https://huggingface.co/datasets/Salesforce/mm-probench">Annotations</a> ·
-  <a href="https://huggingface.co/datasets/dreilly/MM-ProBench-data">Videos</a>
+  <a href="https://bliplive.salesforceresearch.ai/blip-live-mod/"><img src="docs/badges/project.svg" alt="Project Page" height="28"></a>
+  <a href="https://arxiv.org/abs/2612.23680"><img src="docs/badges/paper.svg" alt="Paper" height="28"></a>
+  <a href="https://huggingface.co/Salesforce/blip-live-mod"><img src="docs/badges/model.svg" alt="Model" height="28"></a>
+  <a href="https://huggingface.co/datasets/Salesforce/mm-probench"><img src="docs/badges/annotations.svg" alt="Annotations" height="28"></a>
+  <a href="https://huggingface.co/datasets/dreilly/MM-ProBench-data"><img src="docs/badges/videos.svg" alt="Videos" height="28"></a>
 </p>
 
 <p align="center">
