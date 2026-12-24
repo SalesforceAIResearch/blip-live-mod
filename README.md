@@ -3,6 +3,14 @@
 <p align="center"><strong>Learning to See Modalities on Demand for Proactive Streaming Video Understanding</strong></p>
 
 <p align="center">
+  <a href="https://bliplive.salesforceresearch.ai/blip-live-mod/">Project page</a> ·
+  <a href="https://arxiv.org/abs/2612.23680">Paper</a> ·
+  <a href="https://huggingface.co/Salesforce/blip-live-mod">Model</a> ·
+  <a href="https://huggingface.co/datasets/Salesforce/mm-probench">Annotations</a> ·
+  <a href="https://huggingface.co/datasets/dreilly/MM-ProBench-data">Videos</a>
+</p>
+
+<p align="center">
   <a href="#installation">Installation</a> ·
   <a href="#inference">Inference</a> ·
   <a href="#mm-probench">MM-ProBench</a> ·
@@ -26,7 +34,7 @@ We use Python 3.11, PyTorch 2.6 and CUDA 12.4 on Linux. Run the following from t
 conda create -n blip-live-mod python=3.11 -y
 conda activate blip-live-mod
 pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
-pip install -e .
+pip install -e '.[eval]'
 pip install flash-attn==2.7.4.post1 --no-build-isolation
 ```
 
@@ -34,11 +42,16 @@ pip install flash-attn==2.7.4.post1 --no-build-isolation
 
 ## 💻 Inference
 
-Public downloads for the **BLIP-Live-MoD checkpoint** and **MM-ProBench** are pending. If you have the weights locally, set `CHECKPOINT` to the directory containing `config.json` and the model weights.
+Download the [BLIP-Live-MoD checkpoint](https://huggingface.co/Salesforce/blip-live-mod) (10.14 GB). For private repositories, run `hf auth login` first with an account that has access.
 
 ```bash
-export CHECKPOINT=/path/to/BLIP-Live-MoD
-blip-live-mod --checkpoint "$CHECKPOINT" --rgb rgb.mp4 --depth depth.mp4 \
+hf download Salesforce/blip-live-mod --local-dir BLIP-Live-MoD-4B
+```
+
+Run on your own video or skip to [MM-ProBench](#mm-probench).
+
+```bash
+blip-live-mod --checkpoint BLIP-Live-MoD-4B --rgb rgb.mp4 --depth depth.mp4 \
   --question "Let me know when the cup is within reach."
 ```
 
@@ -59,18 +72,24 @@ MM-ProBench measures whether a model alerts the user at the right time. It pairs
 
 The model can issue multiple alerts. At most one alert per question counts as a hit, and it must fall inside the annotated window. All other alerts count as false positives. We report the mean of gaze F1 and reach F1.
 
+Download the [annotations](https://huggingface.co/datasets/Salesforce/mm-probench) and [videos](https://huggingface.co/datasets/dreilly/MM-ProBench-data) into the same directory. All three views are already aligned at 4 fps (6.51 GB).
+
+```bash
+hf download Salesforce/mm-probench benchmark.jsonl SHA256SUMS --repo-type dataset --local-dir MM-ProBench
+hf download dreilly/MM-ProBench-data --repo-type dataset --include "*.mp4" --local-dir MM-ProBench
+```
+
 <a name="evaluation"></a>
 
 ## ❄️ Evaluation
 
-With `CHECKPOINT` set above, run MM-ProBench on one GPU.
+Run inference and scoring on all 1,002 MM-ProBench questions using one GPU.
 
 ```bash
-pip install -e '.[eval]'
-python -m benchmarks.run mm-probench --data /path/to/MM-ProBench
+python -m benchmarks.run mm-probench --data MM-ProBench --checkpoint BLIP-Live-MoD-4B
 ```
 
-The script saves predictions to `runs/mm-probench/` and prints the scores. See the [evaluation guide](docs/evaluation.md) for all four benchmarks.
+The script saves predictions to `runs/mm-probench/predictions_00.jsonl` and prints gaze F1, reach F1 and their mean. See the [evaluation guide](docs/evaluation.md#mm-probench) to try one question, rescore predictions or run the other benchmarks.
 
 <a name="training"></a>
 

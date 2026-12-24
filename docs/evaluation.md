@@ -2,24 +2,57 @@
 
 [MM-ProBench](#mm-probench) · [ProactiveVideoQA](#proactivevideoqa) · [OVO-Timing](#ovo-timing) · [StreamGaze](#streamgaze) · [Results](results.md)
 
-After [installation](../README.md#installation), run these commands from the repository root.
+After [installation](../README.md#installation), download the [checkpoint](https://huggingface.co/Salesforce/blip-live-mod) from the repository root. For private repositories, sign in with `hf auth login` first. If you already have the model, set `CHECKPOINT` to its directory.
 
 ```bash
-pip install -e '.[eval]'
-export CHECKPOINT=/path/to/BLIP-Live-MoD
+hf download Salesforce/blip-live-mod --local-dir BLIP-Live-MoD-4B
+export CHECKPOINT=./BLIP-Live-MoD-4B
 ```
 
-Each command uses one GPU and saves predictions under `runs/<benchmark>/`. Use `--output` to choose a new directory for a different checkpoint or input. Add `--dry-run` to preview the commands.
+By default, `benchmarks.run` uses one GPU and saves predictions under `runs/<benchmark>/`. Use `--output` to choose a new directory for a different checkpoint or input. Add `--dry-run` to preview the commands.
 
 ## MM-ProBench
 
-Point `--data` to the extracted directory containing `benchmark.jsonl`, `rgb_videos/`, `depth_videos/` and `foveated_videos/`. The videos are already aligned at 4 fps.
+### Download the benchmark
+
+Download the [questions and ground truth](https://huggingface.co/datasets/Salesforce/mm-probench) and [videos](https://huggingface.co/datasets/dreilly/MM-ProBench-data) into the same directory.
 
 ```bash
-python -m benchmarks.run mm-probench --data /path/to/MM-ProBench
+hf download Salesforce/mm-probench benchmark.jsonl SHA256SUMS --repo-type dataset --local-dir MM-ProBench
+hf download dreilly/MM-ProBench-data --repo-type dataset --include "*.mp4" --local-dir MM-ProBench
 ```
 
-The script prints gaze F1, reach F1 and their mean. BLIP-Live-MoD achieves [36.96 mean F1](results.md#mm-probench).
+Each video folder contains 151 MP4s. The three views share filenames, frame counts and a frame rate of 4 fps.
+
+```text
+MM-ProBench/
+├── benchmark.jsonl
+├── SHA256SUMS
+├── rgb_videos/
+├── depth_videos/
+└── foveated_videos/
+```
+
+### Run inference and scoring
+
+```bash
+python -m benchmarks.run mm-probench --data MM-ProBench --checkpoint "$CHECKPOINT"
+```
+
+The script writes one record per question to `runs/mm-probench/predictions_00.jsonl` and prints gaze F1, reach F1 and their mean. Each turn includes the timestamp, raw response, alert flag, observed inputs and next modality selection.
+
+<details>
+<summary>Try one question before the full run</summary>
+
+```bash
+python -m benchmarks.mm_probench --checkpoint "$CHECKPOINT" \
+  --annotation MM-ProBench/benchmark.jsonl --media MM-ProBench \
+  --limit 1 --output runs/mm-probench-preview
+```
+
+Inspect `runs/mm-probench-preview/predictions_00.jsonl`. This command runs inference only. The scorer requires predictions for all 1,002 questions.
+
+</details>
 
 ### What counts as an alert?
 
@@ -34,13 +67,18 @@ Only the scorer uses `gold.window_start` and `gold.window_end`. Both endpoints c
 To rescore saved predictions without loading the model, run the [scorer](../benchmarks/score.py) directly.
 
 ```bash
-python -m benchmarks.score mm-probench runs/mm-probench --annotation /path/to/MM-ProBench/benchmark.jsonl
+python -m benchmarks.score mm-probench runs/mm-probench --annotation MM-ProBench/benchmark.jsonl
 ```
 
 <details>
 <summary>Verify the downloaded files</summary>
 
-Run `sha256sum -c SHA256SUMS` inside each download directory. The repository includes [checksums for the main model](../configs/checkpoint.sha256) and the [digest of the MM-ProBench checksum file](../configs/mm-probench.sha256).
+Run these checks from the repository root. The [model checksums](../configs/checkpoint.sha256) cover the checkpoint files. The [benchmark manifest](../configs/mm-probench.sha256) verifies the checksum list for the annotations and all 453 videos.
+
+```bash
+(cd "$CHECKPOINT" && sha256sum -c -) < configs/checkpoint.sha256
+(cd MM-ProBench && sha256sum -c - && sha256sum -c SHA256SUMS) < configs/mm-probench.sha256
+```
 
 </details>
 

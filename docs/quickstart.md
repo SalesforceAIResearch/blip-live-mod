@@ -1,13 +1,13 @@
 # Streaming inference
 
-[Install BLIP-Live-MoD](../README.md#installation) and point `CHECKPOINT` at your model directory. Run the commands from the repository root.
+[Install BLIP-Live-MoD](../README.md#installation) and [download the checkpoint](../README.md#inference). Run the commands from the repository root. For MM-ProBench, use the [benchmark instructions](evaluation.md#mm-probench).
 
 ## Try the demo
 
 Create an eight-second clip of a ball crossing a line, with matching RGB and synthetic depth videos.
 
 ```bash
-export CHECKPOINT=/path/to/BLIP-Live-MoD
+export CHECKPOINT=./BLIP-Live-MoD-4B
 python examples/make_demo.py example-video
 blip-live-mod --checkpoint "$CHECKPOINT" \
   --rgb example-video/rgb.mp4 --depth example-video/depth.mp4 \

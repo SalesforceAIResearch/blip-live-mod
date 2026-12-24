@@ -7,3 +7,5 @@ build/
 dist/
 runs/
 example-video/
+/BLIP-Live-MoD-4B/
+/MM-ProBench/
